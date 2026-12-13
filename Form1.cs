@@ -349,6 +349,8 @@ namespace XmlCreator
         {
             var list = new List<string>();
             var dels = new List<string>();
+            //new YIP path -> other documents of the same id to append to it
+            var yipExtras = new Dictionary<string, List<string>>();
             var rowCounter = 0;
             string vsrname = string.Empty;
             string id = string.Empty;
@@ -445,6 +447,7 @@ namespace XmlCreator
                         var yippath = string.Empty;
                         var newVsrPath = string.Empty;
                         var newYipPath = string.Empty;
+                        var extraPaths = new List<string>();
 
                         string[] files = Directory.GetFiles(workingPath);
                         foreach (var file in files)
@@ -462,6 +465,24 @@ namespace XmlCreator
                             }
                         }
 
+                        //any other pdf of this id ({CodeDoc}_{TZ}_{#Letter}_{Date}) - e.g. a judge order -
+                        //is appended to the YIP document after its last page
+                        foreach (var file in files)
+                        {
+                            if (file == vsrpath || file == yippath ||
+                                !string.Equals(Path.GetExtension(file), ".pdf", StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+                            var parts = Path.GetFileNameWithoutExtension(file).Split('_');
+                            if (parts.Length >= 2 && parts[1] == id &&
+                                parts[0] != Code_Vsr && parts[0] != Code2_Vsr && parts[0] != Code_Yip)
+                            {
+                                extraPaths.Add(file);
+                            }
+                        }
+                        extraPaths.Sort(StringComparer.OrdinalIgnoreCase);
+
                         if (File.Exists(vsrpath) && File.Exists(yippath))
                         {
                             newVsrPath = Path.Combine(workingPath, vsrname);
@@ -477,6 +498,10 @@ namespace XmlCreator
                             //File.Delete(yippath);
                             dels.Add(vsrpath);
                             dels.Add(yippath);
+                            if (extraPaths.Count > 0)
+                            {
+                                yipExtras[newYipPath] = extraPaths;
+                            }
                         }
                         else
                         {
@@ -526,7 +551,7 @@ namespace XmlCreator
                 }
                 UpdateUI("מעתיק קבצים לתקיית יעד");
 
-                parseList(list, dirName);
+                parseList(list, dirName, yipExtras);
                 
 
                 MessageBox.Show("הפעולה הסתיימה בהצלחה. " + rowCounter + " מתוך " + lastRow + " נקלטו ");
@@ -536,7 +561,7 @@ namespace XmlCreator
                 SimpleLogger.SimpleLog.Log(ex);
             }
         }
-        private void parseList(List<string> list, string dirName)
+        private void parseList(List<string> list, string dirName, Dictionary<string, List<string>> yipExtras)
         {
             var dest = Path.Combine(txtDest.Text, dirName);
             Directory.CreateDirectory(dest);
@@ -552,8 +577,21 @@ namespace XmlCreator
                         {
                             using (PdfDocument newDoc = new PdfDocument())
                             {
-                                newDoc.InsertPage(sourceDoc, sourceDoc.Pages.Count - 1);
-                                newDoc.SaveToFile(Path.Combine(dest, Path.GetFileName(file)));
+                                //the source documents of the appended pages must stay open until the save
+                                var extraDocs = new List<PdfDocument>();
+                                try
+                                {
+                                    newDoc.InsertPage(sourceDoc, sourceDoc.Pages.Count - 1);
+                                    if (yipExtras.TryGetValue(file, out var extras))
+                                    {
+                                        AppendExtras(newDoc, extras, extraDocs);
+                                    }
+                                    newDoc.SaveToFile(Path.Combine(dest, Path.GetFileName(file)));
+                                }
+                                finally
+                                {
+                                    extraDocs.ForEach(d => d.Dispose());
+                                }
                             }
                         }
 
@@ -572,6 +610,29 @@ namespace XmlCreator
                 lblMsgPdfError.Text = "נכשל ביצירת קובץ בשם - " + efile;
                 System.Windows.Forms.Application.DoEvents();
 
+            }
+        }
+        private void AppendExtras(PdfDocument newDoc, List<string> extras, List<PdfDocument> openedDocs)
+        {
+            foreach (var extra in extras)
+            {
+                try
+                {
+                    var extraDoc = new PdfDocument(extra);
+                    openedDocs.Add(extraDoc);
+                    if (extraDoc.Pages.Count > 0)
+                    {
+                        newDoc.InsertPageRange(extraDoc, 0, extraDoc.Pages.Count - 1);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    //a broken extra document must not stop the YIP file from being created
+                    SimpleLogger.SimpleLog.Log(ex);
+                    SimpleLogger.SimpleLog.Log("נכשל בצירוף מסמך - " + Path.GetFileName(extra));
+                    lblMsgPdfError.Text = "נכשל בצירוף מסמך - " + Path.GetFileName(extra);
+                    System.Windows.Forms.Application.DoEvents();
+                }
             }
         }
         private void xmlCreator(string id, string workingPath, string xmlname, string newType,
