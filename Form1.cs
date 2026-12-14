@@ -440,45 +440,40 @@ namespace XmlCreator
 
                         }
 
-                        var pdvsr = Code_Vsr + "_" + id;
-                        var pdvsr2 = Code2_Vsr + "_" + id;
-                       // var pdyip = id + "_" + Code_Yip;
+                        var letter = it.letter;
                         var vsrpath = string.Empty;
                         var yippath = string.Empty;
                         var newVsrPath = string.Empty;
                         var newYipPath = string.Empty;
                         var extraPaths = new List<string>();
 
+                        //a case can have several letters, each with its own documents - match id AND letter.
+                        //  VSR and other documents: {CodeDoc}_{TZ}_{#Letter}_{Date}.pdf
+                        //  YIP:                     {Date}_{#Letter}_{TZ}_{text}_{Code_Yip}.pdf
                         string[] files = Directory.GetFiles(workingPath);
                         foreach (var file in files)
                         {
-                            var nm = Path.GetFileNameWithoutExtension(file);
-                            if (nm.Contains(pdvsr) || nm.Contains(pdvsr2))
-                            {
-                                vsrpath = file;
-                            }
-
-                            var parts = nm.Split('_');
-                            if (Array.Exists(parts, f => f == Code_Yip) && Array.Exists(parts, f => f == id))
-                            {
-                                yippath = file;
-                            }
-                        }
-
-                        //any other pdf of this id ({CodeDoc}_{TZ}_{#Letter}_{Date}) - e.g. a judge order -
-                        //is appended to the YIP document after its last page
-                        foreach (var file in files)
-                        {
-                            if (file == vsrpath || file == yippath ||
-                                !string.Equals(Path.GetExtension(file), ".pdf", StringComparison.OrdinalIgnoreCase))
+                            if (!string.Equals(Path.GetExtension(file), ".pdf", StringComparison.OrdinalIgnoreCase))
                             {
                                 continue;
                             }
                             var parts = Path.GetFileNameWithoutExtension(file).Split('_');
-                            if (parts.Length >= 2 && parts[1] == id &&
-                                parts[0] != Code_Vsr && parts[0] != Code2_Vsr && parts[0] != Code_Yip)
+
+                            if (parts.Length >= 3 && parts[0] != Code_Yip && parts[1] == id && SameLetter(parts[2], letter))
                             {
-                                extraPaths.Add(file);
+                                if (parts[0] == Code_Vsr || parts[0] == Code2_Vsr)
+                                {
+                                    vsrpath = file;
+                                }
+                                else
+                                {
+                                    //any other document of this letter - e.g. a judge order - is appended to the YIP document
+                                    extraPaths.Add(file);
+                                }
+                            }
+                            else if (parts.Length >= 3 && parts[parts.Length - 1] == Code_Yip && parts[2] == id && SameLetter(parts[1], letter))
+                            {
+                                yippath = file;
                             }
                         }
                         extraPaths.Sort(StringComparer.OrdinalIgnoreCase);
@@ -611,6 +606,17 @@ namespace XmlCreator
                 System.Windows.Forms.Application.DoEvents();
 
             }
+        }
+        //the letter is zero padded in file names (003) but may not be in the excel (3)
+        private static bool SameLetter(string fromFile, string fromExcel)
+        {
+            fromFile = (fromFile ?? string.Empty).Trim();
+            fromExcel = (fromExcel ?? string.Empty).Trim();
+            if (int.TryParse(fromFile, out int a) && int.TryParse(fromExcel, out int b))
+            {
+                return a == b;
+            }
+            return string.Equals(fromFile, fromExcel, StringComparison.OrdinalIgnoreCase);
         }
         private void AppendExtras(PdfDocument newDoc, List<string> extras, List<PdfDocument> openedDocs)
         {
