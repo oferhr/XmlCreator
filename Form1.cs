@@ -292,9 +292,10 @@ namespace XmlCreator
 
             }
         }
-        private void SetExcelError(int line, string msg, string excelPath)
+        //all the row errors are written in one excel session - opening excel for every row took ~1.5 seconds a row
+        private void SetExcelErrors(Dictionary<int, string> errors, string excelPath)
         {
-            if (line <= 0)
+            if (errors.Count == 0)
             {
                 return;
             }
@@ -307,7 +308,13 @@ namespace XmlCreator
                 xlApp.DisplayAlerts = false;
                 xlWorkbook = xlApp.Workbooks.Open(excelPath);
                 xlWorksheet = (Excel._Worksheet)xlWorkbook.Sheets[1];
-                xlWorksheet.Range["L" + line, "L" + line].Value = msg;
+                foreach (var err in errors)
+                {
+                    if (err.Key > 0)
+                    {
+                        xlWorksheet.Range["L" + err.Key, "L" + err.Key].Value = err.Value;
+                    }
+                }
 
                 xlWorkbook.Save();
             }
@@ -349,6 +356,10 @@ namespace XmlCreator
         {
             var list = new List<string>();
             var dels = new List<string>();
+            //new YIP path -> other documents of the same id to append to it
+            var yipExtras = new Dictionary<string, List<string>>();
+            //excel line -> error message, written to column L at the end
+            var rowErrors = new Dictionary<int, string>();
             var rowCounter = 0;
             string vsrname = string.Empty;
             string id = string.Empty;
@@ -387,6 +398,8 @@ namespace XmlCreator
                 lblOf.Text = (lastRow - 1).ToString();
                 updateCounters(0);
                 
+                //the input files are listed once - the files created below (Sm...) never match the patterns
+                string[] files = Directory.GetFiles(workingPath);
                 foreach (var it in fileList)
                 {
                     try
@@ -438,29 +451,69 @@ namespace XmlCreator
 
                         }
 
-                        var pdvsr = Code_Vsr + "_" + id;
-                        var pdvsr2 = Code2_Vsr + "_" + id;
-                       // var pdyip = id + "_" + Code_Yip;
+                        var letter = it.letter;
                         var vsrpath = string.Empty;
                         var yippath = string.Empty;
                         var newVsrPath = string.Empty;
                         var newYipPath = string.Empty;
+                        var extraPaths = new List<string>();
 
-                        string[] files = Directory.GetFiles(workingPath);
+                        //a case can have several letters, each with its own documents.
+                        //  VSR and other documents: {CodeDoc}_{TZ}_{#Letter}_{Date}.pdf
+                        //  YIP:                     {Date}_{#Letter}_{TZ}_{text}_{Code_Yip}.pdf
+                        //the letter is taken from the excel when the files of this id have it, otherwise
+                        //VSR and YIP are picked by id only (as in 1.0.18) and the letter of the picked YIP is used.
+                        //the other documents are always only those of the letter of the picked YIP.
+                        var vsrs = new List<KeyValuePair<string, string>>();   //letter, file
+                        var yips = new List<KeyValuePair<string, string>>();
+                        var others = new List<KeyValuePair<string, string>>();
                         foreach (var file in files)
                         {
-                            var nm = Path.GetFileNameWithoutExtension(file);
-                            if (nm.Contains(pdvsr) || nm.Contains(pdvsr2))
+                            if (!string.Equals(Path.GetExtension(file), ".pdf", StringComparison.OrdinalIgnoreCase))
                             {
-                                vsrpath = file;
+                                continue;
+                            }
+                            var parts = Path.GetFileNameWithoutExtension(file).Split('_');
+                            if (parts.Length < 3)
+                            {
+                                continue;
                             }
 
-                            var parts = nm.Split('_');
-                            if (Array.Exists(parts, f => f == Code_Yip) && Array.Exists(parts, f => f == id))
+                            if (parts[0] != Code_Yip && parts[1] == id)
                             {
-                                yippath = file;
+                                if (parts[0] == Code_Vsr || parts[0] == Code2_Vsr)
+                                {
+                                    vsrs.Add(new KeyValuePair<string, string>(parts[2], file));
+                                }
+                                else
+                                {
+                                    others.Add(new KeyValuePair<string, string>(parts[2], file));
+                                }
+                            }
+                            else if (Array.Exists(parts, f => f == Code_Yip) && Array.Exists(parts, f => f == id))
+                            {
+                                yips.Add(new KeyValuePair<string, string>(parts[2] == id ? parts[1] : parts[1] == id ? parts[2] : string.Empty, file));
                             }
                         }
+
+                        var yip = yips.LastOrDefault(y => SameLetter(y.Key, letter));
+                        if (yip.Value == null)
+                        {
+                            yip = yips.LastOrDefault();
+                        }
+                        yippath = yip.Value ?? string.Empty;
+                        var docLetter = yip.Value != null ? yip.Key : letter;
+
+                        var vsr = vsrs.LastOrDefault(v => SameLetter(v.Key, docLetter));
+                        if (vsr.Value == null)
+                        {
+                            vsr = vsrs.LastOrDefault();
+                        }
+                        vsrpath = vsr.Value ?? string.Empty;
+
+                        //any other document of this letter - e.g. a judge order - is appended to the YIP document
+                        extraPaths = others.Where(o => SameLetter(o.Key, docLetter)).Select(o => o.Value).ToList();
+                        extraPaths.Sort(StringComparer.OrdinalIgnoreCase);
 
                         if (File.Exists(vsrpath) && File.Exists(yippath))
                         {
@@ -477,6 +530,10 @@ namespace XmlCreator
                             //File.Delete(yippath);
                             dels.Add(vsrpath);
                             dels.Add(yippath);
+                            if (extraPaths.Count > 0)
+                            {
+                                yipExtras[newYipPath] = extraPaths;
+                            }
                         }
                         else
                         {
@@ -484,11 +541,11 @@ namespace XmlCreator
                             
                             if (!File.Exists(vsrpath))
                             {
-                                throw (new Exception("קובץ וסר לא קיים" + " --- " + "שורה" + "  " + line));
+                                throw (new Exception("קובץ וסר לא קיים" + " (ת.ז. " + id + " מכתב " + letter + ")" + " --- " + "שורה" + "  " + line));
                             }
                             if (!File.Exists(yippath))
                             {
-                                throw (new Exception("קובץ יפוי כח לא קיים" + " --- " + "שורה" + "  " + line));
+                                throw (new Exception("קובץ יפוי כח לא קיים" + " (ת.ז. " + id + " מכתב " + letter + ")" + " --- " + "שורה" + "  " + line));
                             }
 
                         }
@@ -508,13 +565,15 @@ namespace XmlCreator
                     catch (Exception ex)
                     {
                         SimpleLogger.SimpleLog.Log(ex);
-                        SetExcelError(line, ex.Message, excelPath);
+                        rowErrors[line] = ex.Message;
                     }
 
 
                 }
 
                 updateScreen(false);
+                UpdateUI("כותב שגיאות לאקסל");
+                SetExcelErrors(rowErrors, excelPath);
                 UpdateUI("מוחק קבצים");
                 
                 foreach (var item in dels)
@@ -526,7 +585,7 @@ namespace XmlCreator
                 }
                 UpdateUI("מעתיק קבצים לתקיית יעד");
 
-                parseList(list, dirName);
+                parseList(list, dirName, yipExtras);
                 
 
                 MessageBox.Show("הפעולה הסתיימה בהצלחה. " + rowCounter + " מתוך " + lastRow + " נקלטו ");
@@ -536,7 +595,7 @@ namespace XmlCreator
                 SimpleLogger.SimpleLog.Log(ex);
             }
         }
-        private void parseList(List<string> list, string dirName)
+        private void parseList(List<string> list, string dirName, Dictionary<string, List<string>> yipExtras)
         {
             var dest = Path.Combine(txtDest.Text, dirName);
             Directory.CreateDirectory(dest);
@@ -552,8 +611,21 @@ namespace XmlCreator
                         {
                             using (PdfDocument newDoc = new PdfDocument())
                             {
-                                newDoc.InsertPage(sourceDoc, sourceDoc.Pages.Count - 1);
-                                newDoc.SaveToFile(Path.Combine(dest, Path.GetFileName(file)));
+                                //the source documents of the appended pages must stay open until the save
+                                var extraDocs = new List<PdfDocument>();
+                                try
+                                {
+                                    newDoc.InsertPage(sourceDoc, sourceDoc.Pages.Count - 1);
+                                    if (yipExtras.TryGetValue(file, out var extras))
+                                    {
+                                        AppendExtras(newDoc, extras, extraDocs);
+                                    }
+                                    newDoc.SaveToFile(Path.Combine(dest, Path.GetFileName(file)));
+                                }
+                                finally
+                                {
+                                    extraDocs.ForEach(d => d.Dispose());
+                                }
                             }
                         }
 
@@ -572,6 +644,40 @@ namespace XmlCreator
                 lblMsgPdfError.Text = "נכשל ביצירת קובץ בשם - " + efile;
                 System.Windows.Forms.Application.DoEvents();
 
+            }
+        }
+        //the letter is zero padded in file names (003) but may not be in the excel (3)
+        private static bool SameLetter(string fromFile, string fromExcel)
+        {
+            fromFile = (fromFile ?? string.Empty).Trim();
+            fromExcel = (fromExcel ?? string.Empty).Trim();
+            if (int.TryParse(fromFile, out int a) && int.TryParse(fromExcel, out int b))
+            {
+                return a == b;
+            }
+            return string.Equals(fromFile, fromExcel, StringComparison.OrdinalIgnoreCase);
+        }
+        private void AppendExtras(PdfDocument newDoc, List<string> extras, List<PdfDocument> openedDocs)
+        {
+            foreach (var extra in extras)
+            {
+                try
+                {
+                    var extraDoc = new PdfDocument(extra);
+                    openedDocs.Add(extraDoc);
+                    if (extraDoc.Pages.Count > 0)
+                    {
+                        newDoc.InsertPageRange(extraDoc, 0, extraDoc.Pages.Count - 1);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    //a broken extra document must not stop the YIP file from being created
+                    SimpleLogger.SimpleLog.Log(ex);
+                    SimpleLogger.SimpleLog.Log("נכשל בצירוף מסמך - " + Path.GetFileName(extra));
+                    lblMsgPdfError.Text = "נכשל בצירוף מסמך - " + Path.GetFileName(extra);
+                    System.Windows.Forms.Application.DoEvents();
+                }
             }
         }
         private void xmlCreator(string id, string workingPath, string xmlname, string newType,
